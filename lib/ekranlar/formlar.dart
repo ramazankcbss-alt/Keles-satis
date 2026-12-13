@@ -1332,7 +1332,8 @@ Future<void> stokHareketiGir(BuildContext context, Durum d, String tur,
     ...araciListesi(d),
     for (final a in stok.aracilar.values) a.ad
   }..removeWhere((e) => e.isEmpty);
-  final aracili = tur != 'giris';
+  final aracili = tur == 'ver' || tur == 'iade';
+  final sayim = tur == 'sayim';
 
   return altSayfa(
     context,
@@ -1340,6 +1341,8 @@ Future<void> stokHareketiGir(BuildContext context, Durum d, String tur,
     aciklama: switch (tur) {
       'giris' => 'Depoya gelen malı girin.',
       'ver' => 'Depodan aracıya verilen mal; aracının satışları bundan düşer.',
+      'sayim' =>
+        'Şu an elle saydığınız miktarı yazın. Önceki hesabın yerine geçer; yalnızca bundan sonraki satışlar düşer.',
       _ => 'Aracının satamayıp depoya geri getirdiği mal.',
     },
     builder: (ctx) {
@@ -1370,7 +1373,9 @@ Future<void> stokHareketiGir(BuildContext context, Durum d, String tur,
         // Bilgi: seçili ürünün depodaki / aracının elindeki miktarı
         final uk = urunAnahtari(urun.text);
         final depoda = stok.depo.urunler[uk];
-        final elde = aracili ? stok.elinde(araci.text)?.urunler[uk] : null;
+        final elde = (aracili || sayim) && araci.text.trim().isNotEmpty
+            ? stok.elinde(araci.text)?.urunler[uk]
+            : null;
         String miktarYazi(Map<String, double>? m) => m == null
             ? '0'
             : stokYazisi(m['kg'] ?? 0, {...m}..remove('kg'));
@@ -1385,7 +1390,7 @@ Future<void> stokHareketiGir(BuildContext context, Durum d, String tur,
             bildir(ctx, 'Aracıyı yazın.');
             return;
           }
-          if (m == null || m <= 0) {
+          if (m == null || m < 0 || (m == 0 && !sayim)) {
             bildir(ctx, 'Geçerli bir miktar girin.');
             return;
           }
@@ -1400,7 +1405,7 @@ Future<void> stokHareketiGir(BuildContext context, Durum d, String tur,
                     urun: urun.text.trim(),
                     miktar: m,
                     birim: birim,
-                    araci: aracili ? araci.text.trim() : '',
+                    araci: aracili || sayim ? araci.text.trim() : '',
                     tarih: Veri.simdi,
                     by: d.uid,
                     not: not.text.trim(),
@@ -1413,6 +1418,8 @@ Future<void> stokHareketiGir(BuildContext context, Durum d, String tur,
                 switch (tur) {
                   'giris' => 'Depoya ${sayi(m)} $birim ${urun.text.trim()} girildi',
                   'ver' => '${araci.text.trim()}: ${sayi(m)} $birim verildi',
+                  'sayim' =>
+                    'Sayım kaydedildi: ${araci.text.trim().isEmpty ? 'Depo' : araci.text.trim()} · ${urun.text.trim()} ${sayi(m)} $birim',
                   _ => '${araci.text.trim()}: ${sayi(m)} $birim iade alındı',
                 });
           } else {
@@ -1423,13 +1430,15 @@ Future<void> stokHareketiGir(BuildContext context, Durum d, String tur,
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (aracili) ...[
+            if (aracili || sayim) ...[
               OneriliAlan(
                 controller: araci,
                 focusNode: araciOdak,
                 secenekler: aracilar,
-                etiket: 'Aracı',
-                ipucu: 'Malı kim aldı / kim getirdi?',
+                etiket: sayim ? 'Nerede sayıldı? (aracı)' : 'Aracı',
+                ipucu: sayim
+                    ? 'Depo sayımı için boş bırakın'
+                    : 'Malı kim aldı / kim getirdi?',
                 buyukHarf: TextCapitalization.words,
                 onSecildi: (_) => set(() {}),
                 onDegisti: (_) => set(() {}),
@@ -1440,6 +1449,11 @@ Future<void> stokHareketiGir(BuildContext context, Durum d, String tur,
                   spacing: 8,
                   runSpacing: 8,
                   children: [
+                    if (sayim)
+                      ActionChip(
+                          avatar: const Icon(Icons.warehouse_outlined, size: 18),
+                          label: const Text('Depo'),
+                          onPressed: () => set(() => araci.text = '')),
                     for (final a in aracilar.take(10))
                       ActionChip(
                           label: Text(a),
@@ -1476,7 +1490,8 @@ Future<void> stokHareketiGir(BuildContext context, Durum d, String tur,
                 controller: miktar,
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(labelText: 'Miktar'),
+                decoration: InputDecoration(
+                    labelText: sayim ? 'Sayılan miktar' : 'Miktar'),
               ),
               KeyedSubtree(
                 key: ValueKey(birimAnahtar),
@@ -1492,9 +1507,10 @@ Future<void> stokHareketiGir(BuildContext context, Durum d, String tur,
               const SizedBox(height: 10),
               Text(
                 [
-                  'Depoda: ${miktarYazi(depoda)}',
-                  if (aracili && araci.text.trim().isNotEmpty)
-                    '${araci.text.trim()} elinde: ${miktarYazi(elde)}',
+                  if (!sayim || araci.text.trim().isEmpty)
+                    '${sayim ? 'Sistemde depoda' : 'Depoda'}: ${miktarYazi(depoda)}',
+                  if ((aracili || sayim) && araci.text.trim().isNotEmpty)
+                    '${sayim ? 'Sistemde ' : ''}${araci.text.trim()} elinde: ${miktarYazi(elde)}',
                 ].join(' · '),
                 style: const TextStyle(fontSize: 13, color: Renk.soluk),
               ),
@@ -1543,12 +1559,13 @@ Future<void> stokHareketleriGoster(BuildContext context, Durum d,
                   switch (h.tur) {
                     'giris' => Icons.move_to_inbox_outlined,
                     'ver' => Icons.outbox_outlined,
+                    'sayim' => Icons.fact_check_outlined,
                     _ => Icons.undo,
                   },
                   color: Renk.ana,
                 ),
                 title: Text(
-                    '${stokTurAdi[h.tur] ?? h.tur}${h.araci.isEmpty ? '' : ' · ${h.araci}'}',
+                    '${stokTurAdi[h.tur] ?? h.tur}${h.araci.isEmpty ? (h.tur == 'sayim' ? ' · Depo' : '') : ' · ${h.araci}'}',
                     style: const TextStyle(fontWeight: FontWeight.w600)),
                 subtitle: Text(
                     '${h.urun} ${sayi(h.miktar)} ${h.birim}${h.not.isEmpty ? ' · ${h.not}' : ''}\n${d.isim(h.by)} · ${tarihSaat(h.tarih)}'),

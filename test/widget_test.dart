@@ -292,6 +292,38 @@ void main() {
       // Özet aynı kaldıkça imza değişmez (gereksiz yazma olmaz).
       expect(StokDurumu.sahaOzeti(hareketler)['imza'], ozet['imza']);
     });
+
+    final ogle = DateTime(2026, 12, 2, 12).millisecondsSinceEpoch;
+    final sabah2 = DateTime(2026, 12, 2, 8).millisecondsSinceEpoch;
+    final aksam2 = DateTime(2026, 12, 2, 18).millisecondsSinceEpoch;
+
+    test('Depo sayımı önceki hesabın yerine geçer, sonraki satışlar düşer', () {
+      final s = StokDurumu.hesapla([
+        h('giris', 1000),
+        h('sayim', 900, t: ogle),
+      ], [
+        sp(200, t: sabah2), // sayımdan önce: sayım bunu zaten içeriyor
+        sp(100, t: aksam2),
+      ]);
+      expect(s.depo.kg, 800);
+    });
+
+    test('İlk kayıt sayımsa sayımdan önceki satışlar sayılmaz', () {
+      final s = StokDurumu.hesapla([h('sayim', 0.5, birim: 'ton', t: ogle)],
+          [sp(70, t: sabah2), sp(50, t: aksam2)]);
+      expect(s.depo.kg, 450);
+    });
+
+    test('Aracı sayımı depodan düşmez; saha da aynı sonucu bulur', () {
+      final hareketler = [h('giris', 1000), h('sayim', 300, araci: 'Ali Veli', t: ogle)];
+      final satislar = [sp(40, araci: 'Ali Veli', t: sabah2), sp(100, araci: 'Ali Veli', t: aksam2)];
+      final s = StokDurumu.hesapla(hareketler, satislar);
+      expect(s.depo.kg, 1000);
+      expect(s.elinde('Ali Veli')!.kg, 200);
+      final e = StokDurumu.sahaElinde(
+          StokDurumu.sahaOzeti(hareketler), ['Ali Veli'], satislar);
+      expect(e!.kg, 200);
+    });
   });
 
   test('Sipariş silme: ekip her siparişi, saha yalnızca kendi tahsilatsızını', () {
