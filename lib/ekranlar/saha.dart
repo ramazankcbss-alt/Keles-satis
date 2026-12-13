@@ -5,6 +5,7 @@ import '../bicim.dart';
 import '../modeller.dart';
 import '../servis/bildirim.dart';
 import '../servis/guncelleme.dart';
+import '../servis/stok.dart';
 import '../servis/veri.dart';
 import '../tema.dart';
 import 'arama.dart';
@@ -103,6 +104,15 @@ class _SahaKabukState extends State<SahaKabuk> {
         final toplamAlinan = d.siparisler.fold(0.0, (a, s) => a + s.odenen);
         final toplamAlacak = d.siparisler.fold(0.0, (a, s) => a + s.kalan);
         final urunler = urunOzetleri(d.siparisler);
+        // Elimdeki satılmamış mal: yöneticinin yazdığı stok özeti (bana
+        // verilen − iade) eksi aracı olarak geçtiğim satışlar.
+        final elinde = StokDurumu.sahaElinde(
+            f.stokOzet,
+            [
+              if (ad != '…' && ad != 'Kullanıcı') ad,
+              ...?f.sahaAraci[d.uid],
+            ],
+            d.siparisler);
         final musteriler = <String, List<Siparis>>{};
         for (final s in d.siparisler) {
           musteriler.putIfAbsent(musteriAnahtari(s.musteri), () => []).add(s);
@@ -229,6 +239,17 @@ class _SahaKabukState extends State<SahaKabuk> {
                   ),
                 ],
               ),
+              if (elinde != null) ...[
+                const SizedBox(height: 8),
+                Hap(
+                    emoji: '📦',
+                    deger: 'Elinde: ${elinde.yazi}',
+                    etiket: elinde.eksiVar
+                        ? 'Satılan, verilen maldan fazla görünüyor'
+                        : 'Satılmamış mal',
+                    renk: elinde.eksiVar ? Renk.kirmizi : Renk.anaKoyu,
+                    zemin: elinde.eksiVar ? Renk.kirmiziAcik : Renk.anaAcik),
+              ],
               const SizedBox(height: 6),
               Text(
                   'Bugün: ${bugunku.length} satış · ${tl0(bugunSatis)} · tahsil ${tl0(bugunTahsil)}',

@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import '../bicim.dart';
 import '../modeller.dart';
 import 'bildirim.dart';
+import 'stok.dart';
 
 /// Firestore yolları ve yazma işlemleri.
 ///
@@ -15,6 +16,7 @@ import 'bildirim.dart';
 /// satis_kodlar/{kod}                 : {firmaId}   (davet kodu → firma)
 /// satis_firmalar/{fid}               : firma ayarları, üyeler, sayaç
 /// satis_firmalar/{fid}/siparisler/{id}
+/// satis_firmalar/{fid}/stok/{id}         : stok hareketi (giriş, aracıya verme, iade)
 class Veri {
   Veri._();
 
@@ -27,6 +29,15 @@ class Veri {
       _db.collection('satis_firmalar');
   static CollectionReference<Map<String, dynamic>> siparisler(String fid) =>
       firmalar.doc(fid).collection('siparisler');
+
+  static CollectionReference<Map<String, dynamic>> stok(String fid) =>
+      firmalar.doc(fid).collection('stok');
+
+  static Future<void> stokEkle(String fid, StokHareket h) =>
+      stok(fid).add(h.toMap());
+
+  static Future<void> stokSil(String fid, String id) =>
+      stok(fid).doc(id).delete();
 
   static int get simdi => DateTime.now().millisecondsSinceEpoch;
 
@@ -252,6 +263,14 @@ class Durum extends ChangeNotifier {
       if (yeni != null) _siparisleriDinle(yeni == 'saha');
     }
     final y = yonetici;
+    if (uye && _stAbone == null) {
+      _stokuDinle();
+    } else if (!uye && _stAbone != null) {
+      _stAbone?.cancel();
+      _stAbone = null;
+      stokHareketleri = const [];
+      stokYuklendi = false;
+    }
     if (y && _gAbone == null) {
       _gAbone = Veri.gizli(fid).snapshots().listen((g) {
         ekipKodu = (g.data()?['kod'] as String?) ?? '';
@@ -357,6 +376,54 @@ class Durum extends ChangeNotifier {
     }, onError: _siparisHatasi);
   }
 
+  // ---- Stok ----
+  StreamSubscription? _stAbone;
+  List<StokHareket> stokHareketleri = const [];
+  bool stokYuklendi = false;
+
+  /// Depo ve aracıların elindeki mal (yalnızca ekip üyelerinde dolu).
+  StokDurumu get stok => StokDurumu.hesapla(stokHareketleri, siparisler);
+
+  void _stokuDinle() {
+    _stAbone = Veri.stok(fid)
+        .orderBy('tarih', descending: true)
+        .limit(5000)
+        .snapshots()
+        .listen((s) {
+      stokHareketleri =
+          s.docs.map((d) => StokHareket.fromMap(d.id, d.data())).toList();
+      stokYuklendi = true;
+      notifyListeners();
+      if (!s.metadata.isFromCache) _eslestirmeyiZamanla();
+    }, onError: (Object e) {
+      debugPrint('Stok okunamadı: $e');
+      stokYuklendi = true;
+      notifyListeners();
+    });
+  }
+
+  bool _stokOzetiYaziliyor = false;
+
+  /// Saha çalışanları stok hareketlerini okuyamaz; yönetici her aracıya
+  /// net verilen malı firma kaydına ("stokOzet") yazar. Değişmediyse yazmaz.
+  Future<void> _stokOzetiYaz() async {
+    final f = firma;
+    if (f == null || !yonetici || !stokYuklendi || _kapandi) return;
+    if (_stokOzetiYaziliyor || f.saha.isEmpty) return;
+    final o = StokDurumu.sahaOzeti(stokHareketleri);
+    if ((f.stokOzet?['imza'] ?? '') == o['imza']) return;
+    _stokOzetiYaziliyor = true;
+    try {
+      await Veri.firmalar.doc(fid).update({
+        'stokOzet': {...o, 'tarih': DateTime.now().millisecondsSinceEpoch}
+      });
+    } catch (e) {
+      debugPrint('Stok özeti yazılamadı: $e');
+    } finally {
+      _stokOzetiYaziliyor = false;
+    }
+  }
+
   // ---- Yönetici: aracı satışlarını saha çalışanlarına bağlama ----
   Timer? _eslestirmeZamani;
   bool _eslestiriliyor = false;
@@ -367,6 +434,7 @@ class Durum extends ChangeNotifier {
     _eslestirmeZamani = Timer(const Duration(seconds: 3), () {
       _sahaEslestir();
       _araciOzetiYaz();
+      _stokOzetiYaz();
     });
   }
 
@@ -539,6 +607,7 @@ class Durum extends ChangeNotifier {
     _kapandi = true;
     _eslestirmeZamani?.cancel();
     _sAbone2?.cancel();
+    _stAbone?.cancel();
     _fAbone?.cancel();
     _sAbone?.cancel();
     _gAbone?.cancel();
