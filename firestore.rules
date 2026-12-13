@@ -2,7 +2,8 @@ rules_version = '2';
 
 // Keleş Satış - Firestore güvenlik kuralları (keles-satis projesi)
 // Firma verisini yalnızca üyeler görür. Saha çalışanları yalnızca
-// kendi girdikleri ve aracı oldukları siparişleri görür ve değiştirir. Davet kodları
+// kendi girdikleri ve aracı oldukları siparişleri görür ve değiştirir; yalnızca
+// kendi girdikleri ve tahsilatı olmayanları silebilir. Davet kodları
 // yalnızca yöneticilerin okuyabildiği gizli/kodlar belgesindedir.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -131,8 +132,33 @@ service cloud.firestore {
           && request.resource.data.olusturan == resource.data.olusturan
           && request.resource.data.no == resource.data.no
           && gecerli(request.resource.data);
-        allow delete: if satisYonetici(fid)
-          || (satisUye(fid) && resource.data.olusturan == uid());
+        // Ekip üyeleri her siparişi silebilir. Saha çalışanı yalnızca kendi
+        // girdiği ve henüz tahsilatı olmayan siparişi silebilir.
+        allow delete: if satisUye(fid)
+          || (satisSaha(fid)
+              && resource.data.olusturan == uid()
+              && resource.data.get('tahsilatlar', []).size() == 0);
+      }
+
+      // Stok hareketleri (depoya giriş, aracıya verme, iade). Yalnızca ekip
+      // üyeleri okur ve yazar; saha çalışanı yöneticinin firma kaydına
+      // yazdığı stokOzet'i görür. Hareket değiştirilmez, yanlışsa silinir.
+      match /stok/{hid} {
+        function gecerliStok(d) {
+          return d.tur in ['giris', 'ver', 'iade']
+            && shortStr(d.urun, 60) && d.urun.size() > 0
+            && d.miktar is number && d.miktar > 0
+            && shortStr(d.birim, 16) && d.birim.size() > 0
+            && shortStr(d.araci, 80)
+            && (d.tur == 'giris' || d.araci.size() > 0)
+            && shortStr(d.not, 200)
+            && d.tarih is int
+            && d.by == uid();
+        }
+        allow read: if satisUye(fid);
+        allow create: if satisUye(fid) && gecerliStok(request.resource.data);
+        allow update: if false;
+        allow delete: if satisUye(fid);
       }
     }
   }

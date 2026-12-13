@@ -218,6 +218,7 @@ class Firma {
     this.eskiKodVar = false,
     this.araciOzeti,
     this.ayriMusteriler = const {},
+    this.stokOzet,
   });
 
   final String id;
@@ -247,6 +248,10 @@ class Firma {
 
   /// "Aynı kişi değil" denen müşteri adı çiftleri (birleştirme önerilmez).
   final Set<String> ayriMusteriler;
+
+  /// Saha çalışanları için stok özeti (yöneticinin uygulaması yazar):
+  /// {aracilar: [{ad, urunler: [{urun, birim, net}]}], baslangic: [...], imza}
+  final Map? stokOzet;
 
   bool yonetici(String uid) => yoneticiler.contains(uid);
   List<String> get birimListesi =>
@@ -285,6 +290,7 @@ class Firma {
             ? AraciOzeti.fromMap(m['araciOzet'] as Map)
             : null,
         ayriMusteriler: _ls(m['ayriMusteriler']).toSet(),
+        stokOzet: m['stokOzet'] is Map ? m['stokOzet'] as Map : null,
       );
 }
 

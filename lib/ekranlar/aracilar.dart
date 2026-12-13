@@ -5,7 +5,9 @@ import 'package:intl/intl.dart';
 
 import '../bicim.dart';
 import '../modeller.dart';
+import '../servis/stok.dart';
 import '../servis/veri.dart';
+import 'formlar.dart';
 import '../tema.dart';
 import 'listeler.dart';
 
@@ -140,6 +142,8 @@ class _AraciPaneliState extends State<AraciPaneli> {
           }
         }
 
+        final stok = d.uye ? d.stok : null;
+
         String olcuYaz(double v) =>
             miktarla ? '${sayi(v.round())} ${ortak?.$1 ?? ''}' : tl0(v);
 
@@ -159,6 +163,8 @@ class _AraciPaneliState extends State<AraciPaneli> {
                 child: Text('Satışların hangi aracı üzerinden yapıldığı ve payları',
                     style: TextStyle(fontSize: 13.5, color: Renk.soluk)),
               ),
+
+            if (stok != null) _StokPaneli(durum: d, stok: stok),
 
             // Filtreler
             _CipSatiri(
@@ -303,6 +309,7 @@ class _AraciPaneliState extends State<AraciPaneli> {
               for (var i = 0; i < satirlar.length; i++)
                 _AraciKarti(
                   g: satirlar[i],
+                  elinde: stok?.elinde(satirlar[i].ad),
                   renk: renk(i),
                   oran: toplamDeger > 0 ? satirlar[i].deger / toplamDeger : 0,
                   miktar: ortak == null
@@ -346,12 +353,16 @@ class _AraciPaneliState extends State<AraciPaneli> {
 class _AraciKarti extends StatelessWidget {
   const _AraciKarti({
     required this.g,
+    this.elinde,
     required this.renk,
     required this.oran,
     required this.miktar,
     required this.onTap,
   });
   final _Grup g;
+
+  /// Aracının elindeki satılmamış mal (stok takibi varsa).
+  final StokYer? elinde;
   final Color renk;
   final double oran;
   final String miktar;
@@ -416,6 +427,7 @@ class _AraciKarti extends StatelessWidget {
                         Text('$miktar · ${g.adet} sipariş',
                             style: const TextStyle(
                                 fontSize: 12.5, color: Renk.soluk)),
+                        if (elinde != null) ElindeYazisi(elinde!),
                       ],
                     ),
                   ),
@@ -561,4 +573,139 @@ class _Halka extends CustomPainter {
 
   @override
   bool shouldRepaint(_Halka eski) => true;
+}
+
+/// "Elinde: 300 kg" (eksiye düştüyse kırmızı).
+class ElindeYazisi extends StatelessWidget {
+  const ElindeYazisi(this.yer, {super.key, this.boyut = 13});
+  final StokYer yer;
+  final double boyut;
+
+  @override
+  Widget build(BuildContext context) {
+    final eksi = yer.eksiVar;
+    return Text('📦 Elinde: ${yer.yazi}',
+        style: TextStyle(
+            fontSize: boyut,
+            fontWeight: FontWeight.w700,
+            color: eksi ? Renk.kirmizi : Renk.anaKoyu));
+  }
+}
+
+/// Depo stoğu, aracıların elindeki mal ve stok işlemleri.
+class _StokPaneli extends StatelessWidget {
+  const _StokPaneli({required this.durum, required this.stok});
+  final Durum durum;
+  final StokDurumu stok;
+
+  @override
+  Widget build(BuildContext context) {
+    final d = durum;
+    final urunler = stok.depo.urunler.entries
+        .where((e) => e.value.values.any((v) => v.abs() >= 0.0005))
+        .toList()
+      ..sort((a, b) => (stok.urunAdlari[a.key] ?? a.key)
+          .compareTo(stok.urunAdlari[b.key] ?? b.key));
+    final aracilar = stok.aracilar.values.where((a) => !a.bos).toList()
+      ..sort((a, b) => b.kg.compareTo(a.kg));
+    final bos = d.stokHareketleri.isEmpty;
+
+    Widget satir(String sol, String sag, {bool eksi = false, VoidCallback? onTap}) =>
+        InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5),
+            child: Row(
+              children: [
+                Expanded(
+                    child: Text(sol,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 14.5, color: Renk.yazi))),
+                Text(sag,
+                    style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: eksi ? Renk.kirmizi : Renk.yazi)),
+              ],
+            ),
+          ),
+        );
+
+    Widget dugme(String yazi, IconData ikon, String tur) => ActionChip(
+          avatar: Icon(ikon, size: 18, color: Renk.anaKoyu),
+          label: Text(yazi),
+          onPressed: () => stokHareketiGir(context, d, tur),
+        );
+
+    return Panel(
+      baslik: '📦 Stok',
+      eylem: bos
+          ? null
+          : TextButton(
+              onPressed: () => stokHareketleriGoster(context, d),
+              child: const Text('Hareketler')),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              dugme('Depoya giriş', Icons.move_to_inbox_outlined, 'giris'),
+              dugme('Aracıya ver', Icons.outbox_outlined, 'ver'),
+              dugme('İade al', Icons.undo, 'iade'),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (!d.stokYuklendi)
+            const Padding(
+                padding: EdgeInsets.all(12),
+                child: Center(child: CircularProgressIndicator()))
+          else if (bos)
+            const Text(
+                'Henüz stok girilmedi. Depoya gelen malı "Depoya giriş" ile girin; aracıya mal verince "Aracıya ver" deyin. Aracının satışları elindeki maldan, aracısız satışlar depodan düşer.',
+                style: TextStyle(fontSize: 12.5, color: Renk.soluk))
+          else ...[
+            Row(
+              children: [
+                const Expanded(
+                  child: Text('Depoda',
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: Renk.soluk)),
+                ),
+                Text(stok.depo.yazi,
+                    style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: stok.depo.eksiVar ? Renk.kirmizi : Renk.anaKoyu)),
+              ],
+            ),
+            for (final e in urunler)
+              satir(
+                  '  ${stok.urunAdlari[e.key] ?? e.key}',
+                  stokYazisi(e.value['kg'] ?? 0, {...e.value}..remove('kg')),
+                  eksi: e.value.values.any((v) => v < -0.0005)),
+            if (aracilar.isNotEmpty) ...[
+              const Divider(height: 18),
+              const Text('Aracıların elinde (satılmamış)',
+                  style: TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w600, color: Renk.soluk)),
+              for (final a in aracilar)
+                satir(a.ad, 'Elinde: ${a.yazi}',
+                    eksi: a.eksiVar,
+                    onTap: () => stokHareketleriGoster(context, d, araciAdi: a.ad)),
+            ],
+            const SizedBox(height: 6),
+            const Text(
+                'Satışlar, ürünün ilk depo girişi gününden itibaren sayılır. Eksi (kırmızı) miktar, satılandan az mal girildiğini gösterir.',
+                style: TextStyle(fontSize: 12, color: Renk.soluk)),
+          ],
+        ],
+      ),
+    );
+  }
 }

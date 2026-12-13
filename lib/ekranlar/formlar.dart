@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../bicim.dart';
 import '../modeller.dart';
+import '../servis/stok.dart';
 import '../servis/veri.dart';
 import '../tema.dart';
 
@@ -699,7 +700,9 @@ Future<void> detayGoster(BuildContext context, Durum d, Siparis s0) {
       builder: (ctx, _) {
         final s = d.siparisler.firstWhere((x) => x.id == s0.id,
             orElse: () => s0);
-        final silinebilir = !d.saha && (d.yonetici || s.olusturan == d.uid);
+        // Ekip üyeleri her siparişi; saha çalışanı yalnızca kendi girdiği ve
+        // tahsilatı olmayan siparişi silebilir (Firestore kuralı da aynı).
+        final silinebilir = siparisSilinebilir(d, s);
         Widget satir(IconData ikon, String yazi, String kim, int t,
                 {Widget? sag}) =>
             Padding(
@@ -1041,6 +1044,18 @@ Future<void> musteriDuzelt(BuildContext ctx, Durum d,
   );
 }
 
+/// Sipariş silme yetkisi: ekip üyesi her siparişi; saha çalışanı yalnızca
+/// kendi girdiği ve tahsilatı olmayanı.
+bool siparisSilinebilir(Durum d, Siparis s) =>
+    siparisSilmeYetkisi(uye: d.uye, saha: d.saha, uid: d.uid, s: s);
+
+bool siparisSilmeYetkisi(
+        {required bool uye,
+        required bool saha,
+        required String uid,
+        required Siparis s}) =>
+    uye || (saha && s.olusturan == uid && s.tahsilatlar.isEmpty);
+
 /// Daha önce kullanılmış aracı adları (öneri listesi için).
 Set<String> araciListesi(Durum d) =>
     {for (final s in d.siparisler) s.araci.trim()}..removeWhere((e) => e.isEmpty);
@@ -1298,5 +1313,277 @@ Future<void> urunDuzenle(BuildContext context, Durum d, int index) {
         );
       });
     },
+  );
+}
+
+// ---------------------------------------------------------------- Stok
+
+/// Depoya giriş, aracıya mal verme ya da aracıdan iade alma.
+Future<void> stokHareketiGir(BuildContext context, Durum d, String tur,
+    {String araciAdi = ''}) {
+  final f = d.firma!;
+  final stok = d.stok;
+  final urunAdlari = {
+    ...f.urunler.map((u) => u.ad),
+    ...stok.urunAdlari.values,
+    for (final s in d.siparisler) s.urun.trim()
+  }..removeWhere((e) => e.isEmpty);
+  final aracilar = {
+    ...araciListesi(d),
+    for (final a in stok.aracilar.values) a.ad
+  }..removeWhere((e) => e.isEmpty);
+  final aracili = tur != 'giris';
+
+  return altSayfa(
+    context,
+    baslik: stokTurAdi[tur] ?? 'Stok',
+    aciklama: switch (tur) {
+      'giris' => 'Depoya gelen malı girin.',
+      'ver' => 'Depodan aracıya verilen mal; aracının satışları bundan düşer.',
+      _ => 'Aracının satamayıp depoya geri getirdiği mal.',
+    },
+    builder: (ctx) {
+      final urun = TextEditingController();
+      final urunOdak = FocusNode();
+      final araci = TextEditingController(text: araciAdi);
+      final araciOdak = FocusNode();
+      final miktar = TextEditingController();
+      final not = TextEditingController();
+      var birimler = [...f.birimListesi];
+      var birim = birimler.first;
+      var birimAnahtar = 0;
+      var mesgul = false;
+
+      return StatefulBuilder(builder: (ctx, set) {
+        void urunSec(String ad) {
+          final u = f.urunBul(ad);
+          set(() {
+            urun.text = ad;
+            if (u != null && u.birim.isNotEmpty) {
+              if (!birimler.contains(u.birim)) birimler = [...birimler, u.birim];
+              birim = u.birim;
+              birimAnahtar++;
+            }
+          });
+        }
+
+        // Bilgi: seçili ürünün depodaki / aracının elindeki miktarı
+        final uk = urunAnahtari(urun.text);
+        final depoda = stok.depo.urunler[uk];
+        final elde = aracili ? stok.elinde(araci.text)?.urunler[uk] : null;
+        String miktarYazi(Map<String, double>? m) => m == null
+            ? '0'
+            : stokYazisi(m['kg'] ?? 0, {...m}..remove('kg'));
+
+        Future<void> kaydet() async {
+          final m = sayiOku(miktar.text);
+          if (urun.text.trim().isEmpty) {
+            bildir(ctx, 'Ürünü yazın.');
+            return;
+          }
+          if (aracili && araci.text.trim().isEmpty) {
+            bildir(ctx, 'Aracıyı yazın.');
+            return;
+          }
+          if (m == null || m <= 0) {
+            bildir(ctx, 'Geçerli bir miktar girin.');
+            return;
+          }
+          set(() => mesgul = true);
+          final ok = await _calistir(
+              ctx,
+              () => Veri.stokEkle(
+                  d.fid,
+                  StokHareket(
+                    id: '',
+                    tur: tur,
+                    urun: urun.text.trim(),
+                    miktar: m,
+                    birim: birim,
+                    araci: aracili ? araci.text.trim() : '',
+                    tarih: Veri.simdi,
+                    by: d.uid,
+                    not: not.text.trim(),
+                  )));
+          if (!ctx.mounted) return;
+          if (ok) {
+            Navigator.pop(ctx);
+            bildir(
+                context,
+                switch (tur) {
+                  'giris' => 'Depoya ${sayi(m)} $birim ${urun.text.trim()} girildi',
+                  'ver' => '${araci.text.trim()}: ${sayi(m)} $birim verildi',
+                  _ => '${araci.text.trim()}: ${sayi(m)} $birim iade alındı',
+                });
+          } else {
+            set(() => mesgul = false);
+          }
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (aracili) ...[
+              OneriliAlan(
+                controller: araci,
+                focusNode: araciOdak,
+                secenekler: aracilar,
+                etiket: 'Aracı',
+                ipucu: 'Malı kim aldı / kim getirdi?',
+                buyukHarf: TextCapitalization.words,
+                onSecildi: (_) => set(() {}),
+                onDegisti: (_) => set(() {}),
+              ),
+              if (aracilar.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final a in aracilar.take(10))
+                      ActionChip(
+                          label: Text(a),
+                          onPressed: () => set(() => araci.text = a)),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 12),
+            ],
+            OneriliAlan(
+              controller: urun,
+              focusNode: urunOdak,
+              secenekler: urunAdlari,
+              etiket: 'Ürün',
+              onSecildi: urunSec,
+              onDegisti: (_) => set(() {}),
+            ),
+            if (f.urunler.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final u in f.urunler.take(10))
+                    ActionChip(
+                        label: Text('${u.em} ${u.ad}'),
+                        onPressed: () => urunSec(u.ad)),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+            _ikili(
+              TextField(
+                controller: miktar,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(labelText: 'Miktar'),
+              ),
+              KeyedSubtree(
+                key: ValueKey(birimAnahtar),
+                child: _birimSecici(birimler, birim, (v) => birim = v),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: not,
+              decoration: const InputDecoration(labelText: 'Not (isteğe bağlı)'),
+            ),
+            if (urun.text.trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                [
+                  'Depoda: ${miktarYazi(depoda)}',
+                  if (aracili && araci.text.trim().isNotEmpty)
+                    '${araci.text.trim()} elinde: ${miktarYazi(elde)}',
+                ].join(' · '),
+                style: const TextStyle(fontSize: 13, color: Renk.soluk),
+              ),
+            ],
+            const SizedBox(height: 16),
+            _butonlar(ctx,
+                yazi: 'Kaydet',
+                renk: ButonRenk.birincil,
+                mesgul: mesgul,
+                onTap: kaydet),
+          ],
+        );
+      });
+    },
+  );
+}
+
+/// Stok hareketlerinin listesi; yanlış girilen hareket silinebilir.
+Future<void> stokHareketleriGoster(BuildContext context, Durum d,
+    {String? araciAdi}) {
+  return altSayfa(
+    context,
+    baslik: araciAdi == null ? 'Stok hareketleri' : 'Stok · $araciAdi',
+    aciklama: 'Yanlış girilen hareketi silebilirsiniz.',
+    builder: (ctx) => ListenableBuilder(
+      listenable: d,
+      builder: (ctx, _) {
+        final l = d.stokHareketleri
+            .where((h) =>
+                araciAdi == null ||
+                araciAnahtari(h.araci) == araciAnahtari(araciAdi))
+            .take(300)
+            .toList();
+        if (l.isEmpty) {
+          return const BosDurum(
+              ikon: Icons.inventory_2_outlined, yazi: 'Henüz stok hareketi yok.');
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final h in l)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: Icon(
+                  switch (h.tur) {
+                    'giris' => Icons.move_to_inbox_outlined,
+                    'ver' => Icons.outbox_outlined,
+                    _ => Icons.undo,
+                  },
+                  color: Renk.ana,
+                ),
+                title: Text(
+                    '${stokTurAdi[h.tur] ?? h.tur}${h.araci.isEmpty ? '' : ' · ${h.araci}'}',
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text(
+                    '${h.urun} ${sayi(h.miktar)} ${h.birim}${h.not.isEmpty ? ' · ${h.not}' : ''}\n${d.isim(h.by)} · ${tarihSaat(h.tarih)}'),
+                isThreeLine: true,
+                trailing: IconButton(
+                  tooltip: 'Sil',
+                  icon: const Icon(Icons.delete_outline, color: Renk.kirmizi),
+                  onPressed: () async {
+                    final evet = await showDialog<bool>(
+                      context: ctx,
+                      builder: (c) => AlertDialog(
+                        title: const Text('Hareket silinsin mi?'),
+                        content: Text(
+                            '${stokTurAdi[h.tur] ?? h.tur}: ${h.urun} ${sayi(h.miktar)} ${h.birim}'),
+                        actions: [
+                          TextButton(
+                              onPressed: () => Navigator.pop(c, false),
+                              child: const Text('Vazgeç')),
+                          FilledButton(
+                              style: FilledButton.styleFrom(
+                                  backgroundColor: Renk.kirmizi),
+                              onPressed: () => Navigator.pop(c, true),
+                              child: const Text('Sil')),
+                        ],
+                      ),
+                    );
+                    if (evet != true || !ctx.mounted) return;
+                    await _calistir(ctx, () => Veri.stokSil(d.fid, h.id),
+                        basari: 'Hareket silindi');
+                  },
+                ),
+              ),
+          ],
+        );
+      },
+    ),
   );
 }

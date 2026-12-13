@@ -5,6 +5,7 @@ import 'package:keles_satis/ekranlar/formlar.dart';
 import 'package:keles_satis/modeller.dart';
 import 'package:keles_satis/servis/benzer.dart';
 import 'package:keles_satis/servis/bildirim.dart';
+import 'package:keles_satis/servis/stok.dart';
 
 Siparis _s({double? fiyat, bool teslim = false, List<double> odemeler = const []}) =>
     Siparis(
@@ -244,5 +245,61 @@ void main() {
     expect(f.saha, ['h1']);
     expect(f.sahaAraci['h1'], ['Halime', 'Halime Hanım']);
     expect(araMetni('Halime Hanım'), araMetni('HALİME HANIM'));
+  });
+
+  group('Stok', () {
+    final gun1 = DateTime(2026, 12, 1, 9).millisecondsSinceEpoch;
+    final gun2 = DateTime(2026, 12, 2, 9).millisecondsSinceEpoch;
+    StokHareket h(String tur, double m, {String araci = '', String birim = 'kg', int? t}) =>
+        StokHareket(id: '', tur: tur, urun: 'Domates', miktar: m, birim: birim, araci: araci, tarih: t ?? gun1);
+    Siparis sp(double m, {String araci = '', int? t, String birim = 'kg', String urun = 'domates'}) => Siparis(
+        id: '$m$araci', no: 1, musteri: 'M', urun: urun, miktar: m, birim: birim,
+        araci: araci, olusturan: 'u', olusturma: t ?? gun2);
+
+    test('Giriş, aracıya verme, iade ve satışlar doğru düşer', () {
+      final s = StokDurumu.hesapla([
+        h('giris', 2, birim: 'ton'),
+        h('ver', 500, araci: 'Ali Veli'),
+        h('iade', 100, araci: 'ali  VELİ'),
+      ], [
+        sp(150, araci: 'Ali Veli'), // Ali'nin elinden
+        sp(300), // doğrudan: depodan
+        sp(50, araci: 'Hasan'), // Hasan'a mal verilmedi: depodan
+        sp(999, t: gun1 - 86400000), // ilk girişten önce: sayılmaz
+        sp(10, urun: 'Biber'), // stokta olmayan ürün: sayılmaz
+      ]);
+      expect(s.depo.kg, 2000 - 500 + 100 - 300 - 50);
+      expect(s.elinde('ali veli')!.kg, 500 - 100 - 150);
+      expect(s.elinde('Ali Veli')!.yazi, '250 kg');
+      expect(s.elinde('Hasan'), isNull);
+    });
+
+    test('İlk giriş günündeki satış (girişten önceki saatte) sayılır', () {
+      final sabah = DateTime(2026, 12, 1, 7).millisecondsSinceEpoch;
+      final s = StokDurumu.hesapla([h('giris', 100)], [sp(10, t: sabah)]);
+      expect(s.depo.kg, 90);
+    });
+
+    test('Saha çalışanı özetten kendi elindekini hesaplar', () {
+      final hareketler = [h('giris', 1000), h('ver', 400, araci: 'Ali Veli'), h('ver', 200, araci: 'Hasan')];
+      final ozet = StokDurumu.sahaOzeti(hareketler);
+      final e = StokDurumu.sahaElinde(ozet, ['ALİ VELİ'], [
+        sp(120, araci: 'Ali Veli'),
+        sp(30), // aracısız: Ali'nin elinden düşmez
+      ]);
+      expect(e!.kg, 280);
+      expect(StokDurumu.sahaElinde(ozet, ['Mehmet'], const []), isNull);
+      // Özet aynı kaldıkça imza değişmez (gereksiz yazma olmaz).
+      expect(StokDurumu.sahaOzeti(hareketler)['imza'], ozet['imza']);
+    });
+  });
+
+  test('Sipariş silme: ekip her siparişi, saha yalnızca kendi tahsilatsızını', () {
+    final bos = _s();
+    final odenmis = _s(fiyat: 10, teslim: true, odemeler: [100]);
+    expect(siparisSilmeYetkisi(uye: true, saha: false, uid: 'x', s: odenmis), isTrue);
+    expect(siparisSilmeYetkisi(uye: false, saha: true, uid: 'u', s: bos), isTrue);
+    expect(siparisSilmeYetkisi(uye: false, saha: true, uid: 'u', s: odenmis), isFalse);
+    expect(siparisSilmeYetkisi(uye: false, saha: true, uid: 'baska', s: bos), isFalse);
   });
 }
