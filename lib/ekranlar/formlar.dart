@@ -125,7 +125,7 @@ Future<void> yeniSiparis(BuildContext context, Durum d, {bool hizli = false}) {
             bildir(ctx, 'Müşteri ve ürünü yazın.');
             return;
           }
-          if (m == null || m < 0 || (m == 0 && !sayim)) {
+          if (m == null || m <= 0) {
             bildir(ctx, 'Geçerli bir miktar girin.');
             return;
           }
