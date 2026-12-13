@@ -656,6 +656,7 @@ class _StokPaneli extends StatelessWidget {
               dugme('Depoya giriş', Icons.move_to_inbox_outlined, 'giris'),
               dugme('Aracıya ver', Icons.outbox_outlined, 'ver'),
               dugme('İade al', Icons.undo, 'iade'),
+              dugme('Sayım', Icons.fact_check_outlined, 'sayim'),
             ],
           ),
           const SizedBox(height: 10),
@@ -665,7 +666,7 @@ class _StokPaneli extends StatelessWidget {
                 child: Center(child: CircularProgressIndicator()))
           else if (bos)
             const Text(
-                'Henüz stok girilmedi. Depoya gelen malı "Depoya giriş" ile girin; aracıya mal verince "Aracıya ver" deyin. Aracının satışları elindeki maldan, aracısız satışlar depodan düşer.',
+                'Henüz stok girilmedi. Şu an depoda ve aracıların elinde olan malı "Sayım" ile girin (aracı boşsa depo). Sonra gelen malı "Depoya giriş", aracıya vereni "Aracıya ver" ile girin. Aracının satışları elindeki maldan, aracısız satışlar depodan düşer.',
                 style: TextStyle(fontSize: 12.5, color: Renk.soluk))
           else ...[
             Row(
@@ -701,7 +702,7 @@ class _StokPaneli extends StatelessWidget {
             ],
             const SizedBox(height: 6),
             const Text(
-                'Satışlar, ürünün ilk depo girişi gününden itibaren sayılır. Eksi (kırmızı) miktar, satılandan az mal girildiğini gösterir.',
+                'Satışlar ilk stok kaydından (sayımda sayım anından) itibaren düşer. Eksi (kırmızı) miktar, satılandan az mal girildiğini gösterir; "Sayım" ile düzeltebilirsiniz.',
                 style: TextStyle(fontSize: 12, color: Renk.soluk)),
           ],
         ],

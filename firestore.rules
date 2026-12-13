@@ -140,17 +140,18 @@ service cloud.firestore {
               && resource.data.get('tahsilatlar', []).size() == 0);
       }
 
-      // Stok hareketleri (depoya giriş, aracıya verme, iade). Yalnızca ekip
+      // Stok hareketleri (depoya giriş, aracıya verme, iade, sayım). Yalnızca ekip
       // üyeleri okur ve yazar; saha çalışanı yöneticinin firma kaydına
       // yazdığı stokOzet'i görür. Hareket değiştirilmez, yanlışsa silinir.
       match /stok/{hid} {
         function gecerliStok(d) {
-          return d.tur in ['giris', 'ver', 'iade']
+          return d.tur in ['giris', 'ver', 'iade', 'sayim']
             && shortStr(d.urun, 60) && d.urun.size() > 0
-            && d.miktar is number && d.miktar > 0
+            && d.miktar is number
+            && (d.miktar > 0 || (d.tur == 'sayim' && d.miktar == 0))
             && shortStr(d.birim, 16) && d.birim.size() > 0
             && shortStr(d.araci, 80)
-            && (d.tur == 'giris' || d.araci.size() > 0)
+            && (d.tur == 'giris' || d.tur == 'sayim' || d.araci.size() > 0)
             && shortStr(d.not, 200)
             && d.tarih is int
             && d.by == uid();

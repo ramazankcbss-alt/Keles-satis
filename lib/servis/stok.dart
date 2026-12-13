@@ -5,12 +5,15 @@ import '../modeller.dart';
 ///  giris: depoya mal girdi
 ///  ver  : depodan aracıya mal verildi
 ///  iade : aracı elindeki malı depoya geri getirdi
-const stokTurleri = ['giris', 'ver', 'iade'];
+///  sayim: depoda (araci boş) ya da aracının elinde o an sayılan miktar;
+///         önceki hesabın yerine geçer, yalnızca sonraki satışlar düşer
+const stokTurleri = ['giris', 'ver', 'iade', 'sayim'];
 
 const stokTurAdi = {
   'giris': 'Depoya giriş',
   'ver': 'Aracıya verildi',
   'iade': 'Aracıdan iade',
+  'sayim': 'Sayım',
 };
 
 double _d(Object? v) =>
@@ -86,10 +89,20 @@ class StokYer {
   final String ad;
   final Map<String, Map<String, double>> urunler = {};
 
+  /// ürün → birim → son sayım zamanı
+  final Map<String, Map<String, int>> sayimlar = {};
+
   void ekle(String urunKey, String birim, double miktar) {
     final (b, m) = ortakBirim(birim, miktar);
     final u = urunler.putIfAbsent(urunKey, () => {});
     u[b] = ((u[b] ?? 0) + m);
+  }
+
+  /// Sayım: miktarı sayılan değere eşitler.
+  void ayarla(String urunKey, String birim, double miktar, int zaman) {
+    final (b, m) = ortakBirim(birim, miktar);
+    urunler.putIfAbsent(urunKey, () => {})[b] = m;
+    sayimlar.putIfAbsent(urunKey, () => {})[b] = zaman;
   }
 
   /// Toplam kilogram (kg/ton birimli ürünler).
@@ -132,10 +145,13 @@ double _yuvarla(double v) => (v * 1000).round() / 1000;
 ///
 /// - Giriş depoya ekler; aracıya verilen depodan düşer, aracının eline geçer;
 ///   iade aracıdan düşer, depoya döner.
-/// - Satışlar, o ürünün ilk depo girişinin yapıldığı günden itibaren sayılır
-///   (daha eski satışlar stoğu etkilemez). Aracılı satış aracının elinden,
-///   aracısız (doğrudan) satış depodan düşer. Kendisine hiç mal verilmemiş
-///   aracının satışı da depodan düşer (mal depodan doğrudan gitmiştir).
+/// - Sayım, o yerdeki (depo ya da aracı) miktarı sayılan değere eşitler;
+///   sayımdan önceki satışlar artık etkilemez, sonrakiler düşer.
+/// - Satışlar, o ürünün ilk stok kaydından itibaren sayılır: ilk kayıt giriş
+///   ise o günün başından, sayım ise sayım anından (daha eski satışlar stoğu
+///   etkilemez). Aracılı satış aracının elinden, aracısız (doğrudan) satış
+///   depodan düşer. Kendisine hiç mal verilmemiş (ya da elinde sayım
+///   yapılmamış) aracının satışı da depodan düşer.
 /// - Stoğa hiç girmemiş ürünlerin satışları sayılmaz.
 class StokDurumu {
   StokDurumu._();
@@ -148,11 +164,14 @@ class StokDurumu {
   /// ürün anahtarı → görünen ad
   final Map<String, String> urunAdlari = {};
 
-  /// ürün anahtarı → satışların sayılmaya başladığı an (ilk giriş günü 00:00)
+  /// ürün anahtarı → satışların sayılmaya başladığı an
   final Map<String, int> baslangic = {};
 
   StokYer araciEli(String ad) =>
       aracilar.putIfAbsent(araciAnahtari(ad), () => StokYer(ad.trim()));
+
+  StokYer _yer(String araci) =>
+      araci.trim().isEmpty ? depo : araciEli(araci);
 
   /// [baslangicDisaridan]: saha çalışanında hareketler okunamadığı için
   /// başlangıç günleri yöneticinin yazdığı özetten gelir.
@@ -162,51 +181,64 @@ class StokDurumu {
     Map<String, int>? baslangicDisaridan,
   }) {
     final s = StokDurumu._();
-    final l = hareketler.toList()..sort((a, b) => a.tarih.compareTo(b.tarih));
+    final l = hareketler
+        .where((h) =>
+            urunAnahtari(h.urun).isNotEmpty &&
+            (h.tur == 'sayim' ? h.miktar.isFinite : h.miktar > 0))
+        .toList()
+      ..sort((a, b) => a.tarih.compareTo(b.tarih));
 
     if (baslangicDisaridan != null) {
       s.baslangic.addAll(baslangicDisaridan);
     } else {
-      // İlk giriş günü; hiç giriş yoksa ilk hareket günü.
-      final ilk = <String, int>{};
-      final ilkGiris = <String, int>{};
       for (final h in l) {
         final k = urunAnahtari(h.urun);
-        ilk.putIfAbsent(k, () => h.tarih);
-        if (h.tur == 'giris') ilkGiris.putIfAbsent(k, () => h.tarih);
-      }
-      for (final e in ilk.entries) {
-        final t = DateTime.fromMillisecondsSinceEpoch(ilkGiris[e.key] ?? e.value);
-        s.baslangic[e.key] =
-            DateTime(t.year, t.month, t.day).millisecondsSinceEpoch;
+        if (s.baslangic.containsKey(k)) continue;
+        final t = DateTime.fromMillisecondsSinceEpoch(h.tarih);
+        s.baslangic[k] = h.tur == 'sayim'
+            ? h.tarih
+            : DateTime(t.year, t.month, t.day).millisecondsSinceEpoch;
       }
     }
 
-    for (final h in l) {
-      final k = urunAnahtari(h.urun);
-      if (k.isEmpty || h.miktar <= 0) continue;
-      s.urunAdlari.putIfAbsent(k, () => h.urun);
-      switch (h.tur) {
-        case 'giris':
-          s.depo.ekle(k, h.birim, h.miktar);
-        case 'ver':
-          s.depo.ekle(k, h.birim, -h.miktar);
-          s.araciEli(h.araci).ekle(k, h.birim, h.miktar);
-        case 'iade':
-          s.depo.ekle(k, h.birim, h.miktar);
-          s.araciEli(h.araci).ekle(k, h.birim, -h.miktar);
-      }
-    }
+    // Mal verilmiş ya da elinde sayım yapılmış aracılar.
+    final malAlan = {
+      for (final h in l)
+        if (h.araci.trim().isNotEmpty) araciAnahtari(h.araci)
+    };
 
-    final malAlan = s.aracilar.keys.toSet();
-    for (final sp in siparisler) {
-      final k = urunAnahtari(sp.urun);
-      final bas = s.baslangic[k];
-      if (bas == null || sp.olusturma < bas || sp.miktar <= 0) continue;
-      s.urunAdlari.putIfAbsent(k, () => sp.urun.trim());
-      final a = araciAnahtari(sp.araci);
-      final yer = a.isNotEmpty && malAlan.contains(a) ? s.araciEli(sp.araci) : s.depo;
-      yer.ekle(k, sp.birim, -sp.miktar);
+    // Hareketler ve satışlar zaman sırasıyla işlenir (sayım öncesini siler).
+    final olaylar = <(int, int, Object)>[
+      for (final h in l) (h.tarih, 0, h),
+      for (final sp in siparisler)
+        if (sp.miktar > 0) (sp.olusturma, 1, sp),
+    ]..sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
+
+    for (final (_, _, o) in olaylar) {
+      if (o is StokHareket) {
+        final k = urunAnahtari(o.urun);
+        s.urunAdlari.putIfAbsent(k, () => o.urun);
+        switch (o.tur) {
+          case 'giris':
+            s.depo.ekle(k, o.birim, o.miktar);
+          case 'ver':
+            s.depo.ekle(k, o.birim, -o.miktar);
+            s.araciEli(o.araci).ekle(k, o.birim, o.miktar);
+          case 'iade':
+            s.depo.ekle(k, o.birim, o.miktar);
+            s.araciEli(o.araci).ekle(k, o.birim, -o.miktar);
+          case 'sayim':
+            s._yer(o.araci).ayarla(k, o.birim, o.miktar, o.tarih);
+        }
+      } else if (o is Siparis) {
+        final k = urunAnahtari(o.urun);
+        final bas = s.baslangic[k];
+        if (bas == null || o.olusturma < bas) continue;
+        s.urunAdlari.putIfAbsent(k, () => o.urun.trim());
+        final a = araciAnahtari(o.araci);
+        final yer = a.isNotEmpty && malAlan.contains(a) ? s.araciEli(o.araci) : s.depo;
+        yer.ekle(k, o.birim, -o.miktar);
+      }
     }
     return s;
   }
@@ -215,7 +247,8 @@ class StokDurumu {
   StokYer? elinde(String araciAdi) => aracilar[araciAnahtari(araciAdi)];
 
   /// Saha çalışanları için yöneticinin firma kaydına yazdığı özet:
-  /// her aracıya net verilen (verilen − iade) ve ürünlerin başlangıç günü.
+  /// her aracıya net verilen (verilen − iade; sayım varsa sayım + sonrası),
+  /// son sayım anı ve ürünlerin başlangıç günü.
   /// Saha çalışanı kendi satışlarını bunun üstüne düşerek "Elinde"yi bulur.
   static Map<String, dynamic> sahaOzeti(Iterable<StokHareket> hareketler) {
     final s = StokDurumu.hesapla(hareketler, const []);
@@ -224,10 +257,12 @@ class StokDurumu {
       final urunler = <Map<String, dynamic>>[];
       for (final u in a.urunler.entries) {
         for (final b in u.value.entries) {
+          final sayim = a.sayimlar[u.key]?[b.key];
           urunler.add({
             'urun': s.urunAdlari[u.key] ?? u.key,
             'birim': b.key,
             'net': _yuvarla(b.value),
+            if (sayim != null) 'sayim': sayim,
           });
         }
       }
@@ -240,7 +275,7 @@ class StokDurumu {
     ]..sort((a, b) => '${a['urun']}'.compareTo('${b['urun']}'));
     final imza = [
       for (final a in aracilar)
-        '${a['ad']}=${(a['urunler'] as List).map((u) => '${u['urun']}:${u['birim']}:${u['net']}').join(',')}',
+        '${a['ad']}=${(a['urunler'] as List).map((u) => '${u['urun']}:${u['birim']}:${u['net']}:${u['sayim'] ?? ''}').join(',')}',
       for (final b in bas) '${b['urun']}@${b['bas']}',
     ].join('|');
     return {'aracilar': aracilar, 'baslangic': bas, 'imza': imza};
@@ -266,6 +301,20 @@ class StokDurumu {
       bulundu = true;
       for (final u in (a['urunler'] as List? ?? const []).whereType<Map>()) {
         final net = _d(u['net']);
+        final sayim = u['sayim'];
+        if (sayim is num) {
+          // Sayımdaki miktar (+ sonrasında verilen/iade) o anda eldeydi;
+          // yalnızca sayımdan sonraki satışlar düşer.
+          hareketler.add(StokHareket(
+              id: '',
+              tur: 'sayim',
+              urun: _s(u['urun']),
+              miktar: net,
+              birim: _s(u['birim']),
+              araci: ad,
+              tarih: sayim.toInt()));
+          continue;
+        }
         if (net == 0) continue;
         hareketler.add(StokHareket(
             id: '',
